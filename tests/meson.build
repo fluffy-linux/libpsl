@@ -33,6 +33,12 @@ endif
 libtestcommon = static_library('testcommon', 'common.c',
   build_by_default: false)
 
+# Where libpsl finds its module for libidn2, which isn't installed yet.
+test_env = environment()
+if enable_runtime == 'libidn2'
+  test_env.prepend('LD_LIBRARY_PATH', meson.project_build_root() / 'idn')
+endif
+
 foreach test_name : tests
   sources = [test_name + '.c', 'common.c', 'common.h']
   exe = executable(test_name, sources,
@@ -42,5 +48,18 @@ foreach test_name : tests
     include_directories : configinc,
     link_language : link_language,
     dependencies : [libpsl_dep, networking_deps])
-  test(test_name, exe, depends : [psl_dafsa, psl_ascii_dafsa])
+  test(test_name, exe, depends : [psl_dafsa, psl_ascii_dafsa], env : test_env)
+  # What is asked with names in UTF-8 and lowercase needs no module.
+  if enable_runtime == 'libidn2' and test_name != 'test-registrable-domain'
+    test(test_name + '-no-idn', exe, depends : [psl_dafsa, psl_ascii_dafsa])
+  endif
 endforeach
+
+if enable_runtime == 'libidn2'
+  exe = executable('test-no-idn', 'test-no-idn.c',
+    build_by_default: false,
+    c_args : tests_cargs,
+    include_directories : configinc,
+    dependencies : libpsl_dep)
+  test('test-no-idn', exe)
+endif

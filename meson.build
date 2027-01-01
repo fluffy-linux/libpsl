@@ -182,6 +182,7 @@ _cdata.set('COPYRIGHT_YEAR', copyright_date.split()[1])
 
 subdir('include')
 subdir('src')
+subdir('idn')
 subdir('tools')
 if get_option('tests')
   subdir('tests')

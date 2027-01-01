@@ -35,9 +35,9 @@ if host_machine.system() == 'windows'
 endif
 
 libpsl = library('psl', sources, suffixes_dafsa_h,
-  include_directories : [configinc, includedir],
+  include_directories : [configinc, includedir, include_directories('../idn')],
   c_args : cargs,
-  dependencies : [libidn2_dep, libidn_dep, libicu_dep, libicucore_dep, libicu_win_dep, libunistring, networking_deps, libiconv_dep],
+  dependencies : [libidn_dep, libicu_dep, libicucore_dep, libicu_win_dep, enable_runtime == 'libidn2' ? dependency('threads') : libunistring, networking_deps, libiconv_dep],
   gnu_symbol_visibility: 'hidden',
   version: library_version,
   install: true,

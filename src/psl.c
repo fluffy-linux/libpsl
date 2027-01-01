@@ -88,10 +88,11 @@ typedef SSIZE_T ssize_t;
 #elif defined(WITH_LIBICU_WIN)
 # include <icu.h>
 #elif defined(WITH_LIBIDN2)
+#	include <dlfcn.h>
 #	include <iconv.h>
-#	include <idn2.h>
-#	include <unicase.h>
-#	include <unistr.h>
+#	include <pthread.h>
+#	include <stdint.h>
+#	include "idn.h"
 #elif defined(WITH_LIBIDN)
 #	include <iconv.h>
 #	include <stringprep.h>
@@ -337,9 +338,10 @@ static char *psl_strdup(const char *s)
 	return strcpy(p, s);
 }
 
-#if !defined(WITH_LIBIDN) && !defined(WITH_LIBIDN2) && !defined(WITH_LIBICU) && !defined(WITH_LIBICUCORE) && !defined(WITH_LIBICU_WIN)
+#if !defined(WITH_LIBIDN) && !defined(WITH_LIBICU) && !defined(WITH_LIBICUCORE) && !defined(WITH_LIBICU_WIN)
 /*
- * When configured without runtime IDNA support (./configure --disable-runtime), we need a pure ASCII
+ * When configured without runtime IDNA support (./configure --disable-runtime), or when the module with
+ * libidn2 isn't there, we need a pure ASCII
  * representation of non-ASCII characters in labels as found in UTF-8 domain names.
  * This is because the current DAFSA format used may only hold character values [21..127].
  *
@@ -667,6 +669,51 @@ static int utf8_is_valid(const char *utf8)
 }
 #endif
 
+#ifdef WITH_LIBIDN2
+#define IDN_MODULE "libpsl-idn.so"
+
+/*
+ * What may be opened, said to who reads the library without running it:
+ * https://uapi-group.org/specifications/specs/elf_dlopen_metadata/
+ */
+#define DLOPEN_NOTE \
+	"[{\"feature\":\"idn\",\"description\":\"names that aren't ASCII\"," \
+	"\"priority\":\"recommended\",\"soname\":[\"" IDN_MODULE "\"]}]"
+static const struct
+{
+	uint32_t namesz, descsz, type;
+	char name[4];
+	_Alignas (4) char desc[sizeof(DLOPEN_NOTE)];
+} dlopen_note __attribute__ ((used, section (".note.dlopen"), aligned (4))) =
+	{ 4, sizeof(DLOPEN_NOTE), 0x407c0c0a, "FDO", DLOPEN_NOTE };
+
+/* The module's functions (idn.c), NULL while it isn't there; and what psl_get_version() says. */
+static char idn_version[64] = PACKAGE_VERSION " (no IDNA support)";
+static __typeof__ (&psl_idn_toASCII) idn_toASCII;
+static __typeof__ (&psl_idn_tolower) idn_tolower;
+
+static void idn_open_once(void)
+{
+	void *module = dlopen(IDN_MODULE, RTLD_NOW);
+
+	if (module) {
+		snprintf(idn_version, sizeof(idn_version), "%s (+libidn2/%s)", PACKAGE_VERSION, (const char *)dlsym(module, "psl_idn_version"));
+		idn_toASCII = (__typeof__ (idn_toASCII)) dlsym(module, "psl_idn_toASCII");
+		idn_tolower = (__typeof__ (idn_tolower)) dlsym(module, "psl_idn_tolower");
+	}
+}
+
+/* Whether the module is there. */
+static int idn_open(void)
+{
+	static pthread_once_t once = PTHREAD_ONCE_INIT;
+
+	pthread_once(&once, idn_open_once);
+
+	return idn_tolower != NULL;
+}
+#endif
+
 typedef void *psl_idna_t;
 
 static psl_idna_t *psl_idna_open(void)
@@ -750,41 +797,6 @@ cleanup:
 		if (utf16_src != utf16_src_buf)
 			free(utf16_src);
 	}
-#elif defined(WITH_LIBIDN2)
-#if IDN2_VERSION_NUMBER >= 0x00140000
-	int rc;
-
-	(void) idna;
-
-	/* IDN2_TRANSITIONAL automatically converts to lowercase
-	 * IDN2_NFC_INPUT converts to NFC before toASCII conversion
-	 * Since IDN2_TRANSITIONAL implicitly does NFC conversion, we don't need
-	 * the additional IDN2_NFC_INPUT. But just for the unlikely case that the linked
-	 * library is not matching the headers when building and it doesn't support TR46,
-	 * we provide IDN2_NFC_INPUT. */
-
-	if ((rc = idn2_lookup_u8((uint8_t *)utf8, (uint8_t **)ascii, IDN2_NFC_INPUT | IDN2_NONTRANSITIONAL)) == IDN2_OK)
-		ret = 0;
-	/* else
-		fprintf(stderr, "toASCII(%s) failed (%d): %s\n", lower, rc, idn2_strerror(rc)); */
-#else
-	int rc;
-	uint8_t *lower;
-	size_t len = u8_strlen((uint8_t *)utf8) + 1;
-
-	/* we need a conversion to lowercase */
-	if (!(lower = u8_tolower((uint8_t *)utf8, len, 0, UNINORM_NFKC, NULL, &len))) {
-		/* fprintf(stderr, "u8_tolower(%s) failed (%d)\n", utf8, errno); */
-		return -1;
-	}
-
-	if ((rc = idn2_lookup_u8(lower, (uint8_t **)ascii, 0)) == IDN2_OK) {
-		ret = 0;
-	} /* else
-		fprintf(stderr, "toASCII(%s) failed (%d): %s\n", lower, rc, idn2_strerror(rc)); */
-
-	free(lower);
-#endif
 #elif defined(WITH_LIBIDN)
 	int rc;
 
@@ -805,6 +817,11 @@ cleanup:
 	char lookupname[128];
 
 	(void) idna;
+
+#ifdef WITH_LIBIDN2
+	if (idn_open())
+		return idn_toASCII(utf8, ascii);
+#endif
 
 	if (domain_to_punycode(utf8, lookupname, sizeof(lookupname)) == 0) {
 		if (ascii)
@@ -1575,7 +1592,9 @@ const char *psl_get_version(void)
 #elif defined(WITH_LIBICU_WIN)
 	return PACKAGE_VERSION " (+icu.lib/Windows)";
 #elif defined(WITH_LIBIDN2)
-	return PACKAGE_VERSION " (+libidn2/" IDN2_VERSION ")";
+	idn_open();
+
+	return idn_version;
 #elif defined(WITH_LIBIDN)
 	return PACKAGE_VERSION " (+libidn/" STRINGPREP_VERSION ")";
 #else
@@ -1859,6 +1878,10 @@ static char *idn_u8_tolower(const char *buf, size_t len, const char *locale)
 	}
 
 	return result;
+#elif defined(WITH_LIBIDN2)
+	(void) locale;
+
+	return idn_tolower(buf, len);
 #else
 	(void) locale;
 
@@ -1998,6 +2021,11 @@ out:
 
 	} while (0);
 #elif defined(WITH_LIBIDN2) || defined(WITH_LIBIDN) || defined(WITH_LIBICUCORE)
+#ifdef WITH_LIBIDN2
+	if (!idn_open())
+		return PSL_ERR_CONVERTER;
+#endif
+
 	do {
 		/* find out local charset encoding */
 		if (!encoding) {

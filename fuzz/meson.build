@@ -3,6 +3,11 @@ fuzzer_cargs = [
   '-DTEST_RUN',
 ]
 
+fuzz_env = environment()
+if enable_runtime == 'libidn2'
+  fuzz_env.prepend('LD_LIBRARY_PATH', meson.project_build_root() / 'idn')
+endif
+
 foreach test_case : ['fuzzer', 'load_fuzzer', 'load_dafsa_fuzzer']
   if enable_runtime == 'libidn2'
     test_name = 'libpsl_idn2_' + test_case
@@ -21,5 +26,5 @@ foreach test_case : ['fuzzer', 'load_fuzzer', 'load_dafsa_fuzzer']
     link_language : link_language,
     dependencies : [libpsl_dep, libicu_dep]
   )
-  test(test_name, exe)
+  test(test_name, exe, env : fuzz_env)
 endforeach
